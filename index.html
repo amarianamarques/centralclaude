@@ -79,7 +79,15 @@ function form(title,fields,v,ok,del){
  return `<label>${esc(l)}${i}</label>`}).join('')+`<div class="bar"><button class="p">Salvar</button><button type="button" id="c">Cancelar</button>${del?'<button type="button" id="x">Excluir</button>':''}</div></form>`;
  d.querySelector('form').onsubmit=async e=>{e.preventDefault();const o={};for(const [k,,t] of fields){const el=e.target.elements[k];o[k]=t=='checkbox'?el.checked:el.value===''?(['title','content'].includes(k)?'':null):t=='number'?+el.value:el.value}await ok(o);d.close()};
  $('#c').onclick=()=>d.close();if(del)$('#x').onclick=async()=>{if(confirm('Excluir este item?')){await del();d.close()}};d.showModal()}
-const places=()=>[['','Nenhuma'],...S.spaces.map(s=>[s.id,s.title])];
+const pathOf=x=>{const p=[];for(let i=0;x&&i<20;i++){p.unshift(x.title);x=S.spaces.find(y=>y.id==x.parent_id)}return p.join(' › ')};
+const places=()=>[['','Nenhuma'],...S.spaces.map(s=>[s.id,pathOf(s)]).sort((a,b)=>a[1].localeCompare(b[1],'pt-BR'))];
+function moveForm(from){const items=S.spaces.filter(x=>x.parent_id==from),list=[...S.spaces.filter(x=>x.id==from),...items];
+ const d=$('#d');d.innerHTML=`<form><h2>Mover</h2><label>Para<select name="to" required><option value="">Escolha o destino</option>${places().slice(1).map(([id,p])=>`<option value="${id}">${esc(p)}</option>`).join('')}</select></label>
+ <label><input type="checkbox" id="allm"> Selecionar tudo</label>${list.map(x=>`<label><input type="checkbox" name="m" value="${x.id}" ${items.length?'':'checked'}> ${esc(x.title)}${x.id==from?' (este item, com tudo dentro)':''}</label>`).join('')}<div class="bar"><button class="p">Mover</button><button type="button" data-a="hclose">Cancelar</button></div></form>`;
+ $('#allm').onchange=e=>d.querySelectorAll('[name=m]').forEach(c=>c.checked=e.target.checked&&c.value!=from);
+ d.querySelector('form').onsubmit=async e=>{e.preventDefault();const to=e.target.elements.to.value,ids=[...d.querySelectorAll('[name=m]:checked')].map(c=>c.value);
+  if(!ids.length){alert('Marque pelo menos um item.');return}if(ids.some(i=>inside(to,i))){alert('Não dá para mover um item para dentro dele mesmo.');return}
+  const r=await db.from('spaces').update({parent_id:to}).in('id',ids);fail(r.error);d.close();await load()};d.showModal()}
 const F={tasks:['tarefa',[['title','Título'],['due','Prazo','date'],['priority','Prioridade','select',[['','Sem'],['alta','Alta'],['média','Média'],['baixa','Baixa']]],['repeat','Repetir','select',[['','Não'],['day','Todo dia'],['week','Toda semana'],['month','Todo mês']]],['stage','Etapa do projeto'],['notes','Notas','area']]],
  events:['compromisso',[['title','Título'],['starts_at','Início','datetime-local'],['ends_at','Fim','datetime-local'],['notes','Notas','area']]],
  habits:['hábito',[['title','Nome']]],
@@ -128,7 +136,7 @@ function agenda(){let a=new Date(ref),n=1;if(mode=='week'){a=add(a,-a.getDay());
  return `<h1>Agenda</h1><div class="bar">${[['day','Dia'],['week','Semana'],['month','Mês']].map(([k,l])=>`<button class="${mode==k?'p':''}" data-a="mode" data-id="${k}">${l}</button>`).join('')}<button data-a="move" data-id="-1">Anterior</button><button data-a="move" data-id="1">Próximo</button></div><p>${ref.toLocaleDateString('pt-BR',mode=='month'?{month:'long',year:'numeric'}:{dateStyle:'full'})}</p>`+
  (mode=='month'?`<div class="month">${'<i></i>'.repeat(a.getDay())}${days.map(d=>`<button data-a="day" data-id="${d}">${+d.slice(8)}${on(d).length?' •':''}</button>`).join('')}</div>`:days.map(d=>`<h2>${br(d)}</h2>${on(d).join('')||'<p>Livre.</p>'}`).join(''))+`<div class="bar"><button data-a="new" data-t="events">Criar compromisso</button></div>`}
 function space(){const s=S.spaces.find(x=>x.id==cur);if(!s){view='home';return home()}
- const mine=t=>S[t].filter(x=>x.space_id==s.id);let h=`<h1>${esc(s.title)}</h1><div class="bar">${s.parent_id?`<button data-a="open" data-id="${s.parent_id}">Voltar</button>`:''}<button data-a="space" data-id="${s.id}">Editar</button><button data-a="dup">Duplicar</button><button data-a="cover">Foto da pasta</button><button data-a="child">Criar aqui dentro</button></div>`+folders(s.id);
+ const mine=t=>S[t].filter(x=>x.space_id==s.id);let h=`<h1>${esc(s.title)}</h1><div class="bar">${s.parent_id?`<button data-a="open" data-id="${s.parent_id}">Voltar</button>`:''}<button data-a="space" data-id="${s.id}">Editar</button><button data-a="dup">Duplicar</button><button class="p" data-a="moveit">Mover</button><button data-a="cover">Foto da pasta</button><button data-a="child">Criar aqui dentro</button></div>`+folders(s.id);
  if(s.kind=='page')h+=editor(s);
  if(s.kind=='database')h+=dbView(s);
  if(s.kind=='project')h+=summary(s);
@@ -297,6 +305,7 @@ document.addEventListener('click',async e=>{const b=e.target.closest('[data-a]')
  if(a=='hup'){const l=homeList(),i=+id;if(i>0){[l[i-1],l[i]]=[l[i],l[i-1]];await setHome(l)}}if(a=='hdel')await setHome(homeList().filter((_,i)=>i!=id));if(a=='hadd')await setHome([...homeList(),id]);
  if(a=='pwd')newPassword();if(a=='restore-file')restoreFile();
  if(a=='notion')notion();
+ if(a=='moveit')moveForm(cur);
  if(a=='root')spaceForm(null,null);if(a=='child')spaceForm(null,cur);if(a=='space')spaceForm(S.spaces.find(x=>x.id==id));
  const s=S.spaces?.find(x=>x.id==cur);
  if(a=='field')form('Criar campo',[['title','Nome do campo'],['type','Tipo','select',TYPES],['options','Opções da seleção, separadas por vírgula'],['target','Banco relacionado','select',[['','Nenhum'],...S.spaces.filter(x=>x.kind=='database').map(x=>[x.id,x.title])]]],{},o=>{
