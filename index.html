@@ -51,9 +51,11 @@ nav{overflow-x:auto}nav button{flex:1 0 auto;padding:6px 10px}.node .node{margin
 </style></head><body><main id="m"></main><nav id="n"></nav><dialog id="d"></dialog>
 <script src="https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2.45.4/dist/umd/supabase.js"></script>
 <script src="https://cdn.jsdelivr.net/npm/dompurify@3.2.6/dist/purify.min.js"></script>
+<script src="https://cdn.jsdelivr.net/npm/jszip@3.10.1/dist/jszip.min.js"></script>
+<script src="https://cdn.jsdelivr.net/npm/marked@12.0.2/marked.min.js"></script>
 <script>
 const db=supabase.createClient('https://jfcmuhtvtzxowojpomdh.supabase.co','sb_publishable_i97Eig-8vCR9grXeBnguAg_Od2Xwa6j');
-let urls={};
+let urls={},glogs=[];
 const T=['txs','accounts','entries','files','spaces','records','tasks','events','habits','goals'];
 let S={},logs=[],view='home',cur=null,mode='day',ref=new Date(),user;
 const $=s=>document.querySelector(s),esc=s=>String(s??'').replace(/[&<>"']/g,c=>'&#'+c.charCodeAt(0)+';');
@@ -64,7 +66,7 @@ function fail(e){if(e){alert('Não foi possível salvar ou carregar. '+e.message
 async function all(q){const out=[];for(let i=0;;i+=1000){const r=await q().range(i,i+999);fail(r.error);out.push(...r.data);if(r.data.length<1000)return out}}
 async function load(){await flush();
  for(const t of T)S[t]=await all(()=>db.from(t).select('*').is('deleted_at',null).order('created_at').order('id'));
- logs=await all(()=>db.from('habit_logs').select('*').order('day').order('habit_id'));urls={};if(S.files.length){const u=await db.storage.from('files').createSignedUrls(S.files.map(f=>f.path),86400);fail(u.error);u.data.forEach(x=>urls[x.path]=x.signedUrl)}render()}
+ logs=await all(()=>db.from('habit_logs').select('*').order('day').order('habit_id'));glogs=await all(()=>db.from('goal_logs').select('*').order('id'));urls={};if(S.files.length){const u=await db.storage.from('files').createSignedUrls(S.files.map(f=>f.path),86400);fail(u.error);u.data.forEach(x=>urls[x.path]=x.signedUrl)}render()}
 const photo=(role,space)=>urls[S.files.filter(f=>f.role==role&&(!space||f.space_id==space)).pop()?.path];
 function pick(role,space){const i=document.createElement('input');i.type='file';if(role!='file')i.accept='image/*';
  i.onchange=async()=>{const f=i.files[0];if(!f)return;const path=user.id+'/'+crypto.randomUUID();const r=await db.storage.from('files').upload(path,f,{contentType:f.type});fail(r.error);await save('files',{title:f.name,path,mime:f.type,role,space_id:space})};i.click()}
@@ -81,23 +83,35 @@ const places=()=>[['','Nenhuma'],...S.spaces.map(s=>[s.id,s.title])];
 const F={tasks:['tarefa',[['title','Título'],['due','Prazo','date'],['priority','Prioridade','select',[['','Sem'],['alta','Alta'],['média','Média'],['baixa','Baixa']]],['repeat','Repetir','select',[['','Não'],['day','Todo dia'],['week','Toda semana'],['month','Todo mês']]],['stage','Etapa do projeto'],['notes','Notas','area']]],
  events:['compromisso',[['title','Título'],['starts_at','Início','datetime-local'],['ends_at','Fim','datetime-local'],['notes','Notas','area']]],
  habits:['hábito',[['title','Nome']]],
- goals:['meta',[['title','Nome'],['description','Descrição','area'],['initial','Situação inicial','number'],['current','Resultado atual','number'],['target','Resultado desejado','number'],['unit','Unidade'],['indicator','Indicador'],['due','Prazo','date']]]};
+ goals:['meta',[['title','Nome'],['description','Descrição','area'],['initial','Situação inicial','number'],['current','Resultado atual','number'],['target','Resultado desejado','number'],['unit','Unidade'],['indicator','Indicador'],['due','Prazo','date'],['level','Período','select',[['','Sem definição'],...['Anual','Trimestral','Mensal','Semanal'].map(x=>[x,x])]]]]};
 function edit(t,id,pre={}){const [n,base]=F[t],it=S[t].find(x=>x.id==id),v={...pre,...it};
  for(const k of ['starts_at','ends_at'])if(it&&it[k]){const x=new Date(it[k]);v[k]=iso(x)+'T'+x.toTimeString().slice(0,5)}
  const days=t=='habits'?'DSTQQSS'.split('').map((l,i)=>['d'+i,['Domingo','Segunda','Terça','Quarta','Quinta','Sexta','Sábado'][i],'checkbox']):[];
  days.forEach((_,i)=>v['d'+i]=(it?it.days:[0,1,2,3,4,5,6]).includes(i));
  const sub=t=='tasks'&&!S.tasks.some(x=>it&&x.parent_id==it.id)?[['parent_id','Subtarefa de','select',[['','Nenhuma'],...S.tasks.filter(x=>x.id!=id&&!x.parent_id).map(x=>[x.id,x.title])]]]:[];
+ if(t=='tasks')sub.push(['blocked_by','Só pode começar depois de','select',[['','Nada'],...S.tasks.filter(x=>x.id!=id&&!x.done&&!leads(S.tasks,x.id,'blocked_by',id)||x.id==it?.blocked_by).map(x=>[x.id,x.title])]]);
+ if(t=='goals')sub.push(['parent_id','Faz parte da meta','select',[['','Nenhuma'],...S.goals.filter(x=>!id||!leads(S.goals,x.id,'parent_id',id)).map(x=>[x.id,x.title])]]);
  form((it?'Editar ':'Criar ')+n,[...base,...sub,...days,['space_id','Área ou pasta','select',places()]],v,o=>{
   if(t=='events'){if(!o.starts_at){alert('Informe o início.');throw 0}for(const k of ['starts_at','ends_at'])if(o[k])o[k]=new Date(o[k]).toISOString()}
   if(days.length){o.days=days.map((_,i)=>i).filter(i=>o['d'+i]);days.forEach((_,i)=>delete o['d'+i])}
-  return save(t,o,it?.id)},it&&(()=>save(t,{deleted_at:new Date()},it.id)))}
+  return save(t,o,it?.id)},it&&(()=>save(t,{deleted_at:new Date()},it.id)));
+ if(it&&(t=='events'||t=='tasks'&&it.due))$('#d form').insertAdjacentHTML('beforeend',`<div class="bar"><button type="button" data-a="ics" data-t="${t}" data-id="${it.id}">Lembrete no calendário do celular</button></div>`);
+ if(it&&t=='goals')$('#d form').insertAdjacentHTML('beforeend','<h2>Evolução</h2>'+(history(it.id).reverse().map(l=>`<div class="row"><span>${new Date(l.at).toLocaleDateString('pt-BR')}</span><b>${esc(l.value)} ${esc(it.unit||'')}</b></div>`).join('')||'<p>Sem resultados registrados.</p>'))}
 const done=(h,d)=>logs.some(l=>l.habit_id==h&&l.day==d);
 function pct(g){if([g.initial,g.current,g.target].some(x=>x==null)||+g.target==+g.initial)return null;return Math.round(Math.max(0,Math.min(1,(g.current-g.initial)/(g.target-g.initial)))*100)}
 const meter=p=>p==null?'<small>Progresso pendente de definição</small>':`<progress max="100" value="${p}"></progress> ${p}%`;
 const row=(t,x,extra='')=>`<div class="row ${x.parent_id?'sub':''}">${t=='tasks'?`<input type="checkbox" data-a="task" data-id="${x.id}" ${x.done?'checked':''}>`:t=='habits'?`<input type="checkbox" data-a="habit" data-id="${x.id}" ${done(x.id,today())?'checked':''}>`:''}<span data-a="edit" data-t="${t}" data-id="${x.id}">${esc(x.title)}<small>${extra}</small></span></div>`;
-const task=x=>row('tasks',x,[br(x.due),x.priority&&'prioridade '+x.priority,x.parent_id&&'subtarefa de '+(S.tasks.find(p=>p.id==x.parent_id)?.title||'tarefa excluída'),x.repeat&&'repete',!x.done&&x.due&&x.due<today()&&'atrasada'].filter(Boolean).join(', '));
+const task=x=>row('tasks',x,[br(x.due),x.priority&&'prioridade '+x.priority,x.parent_id&&'subtarefa de '+(S.tasks.find(p=>p.id==x.parent_id)?.title||'tarefa excluída'),x.repeat&&'repete',x.blocked_by&&S.tasks.some(p=>p.id==x.blocked_by&&!p.done)&&'aguarda '+S.tasks.find(p=>p.id==x.blocked_by).title,!x.done&&x.due&&x.due<today()&&'atrasada'].filter(Boolean).join(', '));
 const ev=x=>row('events',x,new Date(x.starts_at).toLocaleString('pt-BR',{dateStyle:'short',timeStyle:'short'}));
-const goal=g=>row('goals',g,meter(pct(g))+(g.current!=null?` Atual: ${esc(g.current)} ${esc(g.unit||'')}`:''));
+const goal=g=>{const up=S.goals.find(x=>x.id==g.parent_id),kids=S.goals.filter(x=>x.parent_id==g.id);return row('goals',g,meter(pct(g))+(g.current!=null?` Atual: ${esc(g.current)} ${esc(g.unit||'')}`:'')+[g.level,up&&'parte de '+up.title,kids.length&&'submetas: '+kids.map(k=>k.title).join('; ')].filter(Boolean).map(x=>`<br>${esc(x)}`).join('')+spark(g.id))};
+function leads(list,from,key,target){const seen=new Set();while(from&&!seen.has(from)){if(from==target)return true;seen.add(from);from=list.find(x=>x.id==from)?.[key]}return false}
+const history=id=>glogs.filter(l=>l.goal_id==id&&l.value!=null);
+function spark(id){const v=history(id).map(l=>+l.value);if(v.length<2)return '';const lo=Math.min(...v),r=Math.max(...v)-lo||1;
+ return `<svg viewBox="0 -2 120 34" width="140" height="36" style="display:block" role="img" aria-label="Evolução de ${v[0]} para ${v.at(-1)}"><polyline fill="none" stroke="currentColor" stroke-width="2" points="${v.map((n,i)=>(i*120/(v.length-1)).toFixed(1)+','+(30-(n-lo)/r*30).toFixed(1)).join(' ')}"/></svg>`}
+function ics(t,id){const x=S[t].find(x=>x.id==id),z=d=>new Date(d).toISOString().replace(/[-:]|\.\d{3}/g,''),txt=v=>String(v||'').replace(/\\/g,'\\\\').replace(/([,;])/g,'\\$1').replace(/\r?\n/g,'\\n');
+ const when=t=='events'?['DTSTART:'+z(x.starts_at),'DTEND:'+z(x.ends_at||new Date(x.starts_at).getTime()+36e5)]:['DTSTART;VALUE=DATE:'+x.due.replace(/-/g,'')];
+ const body=['BEGIN:VCALENDAR','VERSION:2.0','PRODID:-//personal-os//PT','BEGIN:VEVENT','UID:'+x.id+'@personal-os','DTSTAMP:'+z(Date.now()),...when,'SUMMARY:'+txt(x.title),'DESCRIPTION:'+txt(x.notes),'BEGIN:VALARM','ACTION:DISPLAY','DESCRIPTION:'+txt(x.title),'TRIGGER:'+(t=='events'?'-PT30M':'PT9H'),'END:VALARM','END:VEVENT','END:VCALENDAR'].join('\r\n');
+ const a=document.createElement('a');a.href=URL.createObjectURL(new Blob([body],{type:'text/calendar'}));a.download='lembrete.ics';a.click()}
 function habit(h){let p=0,f=0;const n=new Date();for(let i=0;i<=n.getDay();i++){const d=add(n,i-n.getDay());if(h.days.includes(d.getDay())){p++;if(done(h.id,iso(d)))f++}}let st=0;const first=logs.filter(l=>l.habit_id==h.id)[0]?.day;
  for(let d=new Date();first&&iso(d)>=first;d=add(d,-1)){if(!h.days.includes(d.getDay()))continue;if(done(h.id,iso(d)))st++;else if(iso(d)!=today())break}
  return row('habits',h,`Semana até hoje: ${f} de ${p}. Sequência: ${st}. Total: ${logs.filter(l=>l.habit_id==h.id).length}`)}
@@ -245,7 +259,7 @@ const menu=()=>(user.user_metadata?.menu||Object.entries(BASE).map(([k,l])=>({k,
 async function setMenu(list){const r=await db.auth.updateUser({data:{menu:list}});fail(r.error);user=r.data.user;render()}
 const siblings=p=>S.spaces.filter(x=>x.parent_id==p).sort((a,b)=>a.position-b.position);
 const tree=p=>siblings(p).map(x=>`<div class="node"><div class="row"><span data-a="open" data-id="${x.id}">${esc(x.title)}</span><button data-a="up" data-id="${x.id}" aria-label="Subir">↑</button><button data-a="space" data-id="${x.id}">Mover ou editar</button></div>${tree(x.id)}</div>`).join('');
-function more(){const m=menu();return `<h1>Mais</h1><div class="bar"><button data-a="search">Buscar</button><button data-a="trash">Lixeira</button><button data-a="export">Exportar meus dados</button><button data-a="restore-file">Restaurar uma cópia</button><button data-a="pwd">Trocar senha</button></div>
+function more(){const m=menu();return `<h1>Mais</h1><div class="bar"><button data-a="search">Buscar</button><button data-a="trash">Lixeira</button><button data-a="export">Exportar meus dados</button><button data-a="restore-file">Restaurar uma cópia</button><button data-a="pwd">Trocar senha</button><button data-a="notion">Importar do Notion</button></div>
  <h2>Mapa</h2>${tree(null)||'<p>Nada cadastrado ainda.</p>'}<div class="bar"><button data-a="root">Criar área ou pasta</button></div>
  <h2>Meu menu</h2>${m.map((x,i)=>`<div class="row"><span data-a="mren" data-id="${i}">${esc(x.l)}<small>Toque para renomear</small></span><button data-a="mup" data-id="${i}" aria-label="Subir">↑</button><button data-a="mdel" data-id="${i}">Ocultar</button></div>`).join('')}<div class="bar"><button data-a="madd">Adicionar ao menu</button></div>`}
 function render(){if(!user)return login();
@@ -258,6 +272,8 @@ function login(){$('#n').hidden=true;$('#m').innerHTML='<h1>Central de Comando</
  $('#msg').textContent=r.error?r.error.message:up?'Confirme pelo link enviado ao seu e-mail e depois entre.':''}}
 document.addEventListener('click',async e=>{const b=e.target.closest('[data-a]');if(!b)return;const {a,id,t,space:sp}=b.dataset;
  if(a=='go'){view=id;render()}if(a=='open'){view='space';cur=id;render()}if(a=='new')edit(t,null,{space_id:sp||null,starts_at:t=='events'?iso(view=='agenda'?ref:new Date())+'T09:00':undefined});if(a=='edit')edit(t,id);
+ if(a=='ics')ics(t,id);
+ if(a=='task'&&b.checked){const w=S.tasks.find(x=>x.id==S.tasks.find(y=>y.id==id)?.blocked_by&&!x.done);if(w){b.checked=false;alert('Conclua antes: '+w.title);return}}
  if(a=='task')await save('tasks',{done:b.checked,done_at:b.checked?new Date():null},id);
  if(a=='habit'){const r=b.checked?await db.from('habit_logs').insert({habit_id:id,day:today()}):await db.from('habit_logs').delete().match({habit_id:id,day:today()});fail(r.error);await load()}
  if(a=='mode'){mode=id;render()}if(a=='move'){if(mode=='month')ref=new Date(ref.getFullYear(),ref.getMonth()+ +id,1);else ref=add(ref,id*(mode=='week'?7:1));render()}
@@ -280,6 +296,7 @@ document.addEventListener('click',async e=>{const b=e.target.closest('[data-a]')
  if(a=='wx')forecast();if(a=='hcfg')homeForm();if(a=='hclose')$('#d').close();if(a=='export')await exportData();if(a=='bsave')await saveBackup();
  if(a=='hup'){const l=homeList(),i=+id;if(i>0){[l[i-1],l[i]]=[l[i],l[i-1]];await setHome(l)}}if(a=='hdel')await setHome(homeList().filter((_,i)=>i!=id));if(a=='hadd')await setHome([...homeList(),id]);
  if(a=='pwd')newPassword();if(a=='restore-file')restoreFile();
+ if(a=='notion')notion();
  if(a=='root')spaceForm(null,null);if(a=='child')spaceForm(null,cur);if(a=='space')spaceForm(S.spaces.find(x=>x.id==id));
  const s=S.spaces?.find(x=>x.id==cur);
  if(a=='field')form('Criar campo',[['title','Nome do campo'],['type','Tipo','select',TYPES],['options','Opções da seleção, separadas por vírgula'],['target','Banco relacionado','select',[['','Nenhum'],...S.spaces.filter(x=>x.kind=='database').map(x=>[x.id,x.title])]]],{},o=>{
@@ -295,6 +312,34 @@ document.addEventListener('click',async e=>{const b=e.target.closest('[data-a]')
 });
 setInterval(()=>{const c=$('#clk');if(c)c.textContent=new Date().toTimeString().slice(0,5)},15000);
 document.addEventListener('visibilitychange',()=>{if(!document.hidden&&user&&!$('#d').open&&!$('#txt'))load()});
+function parseCSV(t){const rows=[[]];let c='',q=false;t=t.replace(/^\uFEFF/,'');for(let i=0;i<t.length;i++){const x=t[i];if(q){if(x=='"'){if(t[i+1]=='"'){c+='"';i++}else q=false}else c+=x}else if(x=='"')q=true;else if(x==','){rows.at(-1).push(c);c=''}else if(x=='\n'){rows.at(-1).push(c.replace(/\r$/,''));c='';rows.push([])}else c+=x}rows.at(-1).push(c);return rows.filter(r=>r.some(v=>v.trim()))}
+async function unzip(blob,out){const z=await JSZip.loadAsync(blob);for(const f of Object.values(z.files)){if(f.dir)continue;if(/\.zip$/i.test(f.name))await unzip(await f.async('blob'),out);else out.push(f)}return out}
+function notion(){const i=document.createElement('input');i.type='file';i.multiple=true;i.accept='.zip,.md,.csv';
+ i.onchange=async()=>{try{await runImport([...i.files])}catch(e){alert('A importação parou: '+e.message+'. O que já entrou foi mantido; você pode repetir a importação.')}await load()};i.click()}
+async function runImport(picked){let files=[];for(const f of picked){if(/\.zip$/i.test(f.name))await unzip(f,files);else files.push({name:f.name,async:t=>t=='blob'?Promise.resolve(f):f.text()})}
+ const all=new Set(files.map(f=>f.name));files=files.filter(f=>!(f.name.endsWith('.csv')&&!f.name.endsWith('_all.csv')&&all.has(f.name.replace(/\.csv$/,'_all.csv'))));
+ const n=e=>files.filter(f=>e.test(f.name)).length,pages=n(/\.md$/i),dbs=n(/\.csv$/i);
+ if(!confirm(`Encontrei ${pages} páginas, ${dbs} bancos de dados e ${files.length-pages-dbs} outros arquivos. Importar?`))return;
+ const key=p=>p.replace(/(_all)?\.(md|csv)$/i,''),nice=p=>p.split('/').pop().replace(/\s+[0-9a-f]{32}$/i,'').trim()||'Sem título';
+ const made=new Map(),used=new Set(),skipped=[];let fresh=0,again=0;
+ async function space(k,parent,title,kind,extra={}){const old=S.spaces.find(x=>!used.has(x.id)&&x.parent_id==parent&&x.title==title&&x.kind==kind);let id=old?.id,isNew=!old;
+  if(old)again++;else{const r=await db.from('spaces').insert({parent_id:parent,title,kind,color:'#462E24',position:10,...extra}).select().single();fail(r.error);S.spaces.push(r.data);id=r.data.id;fresh++}
+  used.add(id);made.set(k,id);return {id,isNew}}
+ const root=(await space('',null,'Importado do Notion','folder')).id;
+ async function dir(path){if(!path)return root;if(made.has(path))return made.get(path);const up=await dir(path.split('/').slice(0,-1).join('/'));return (await space(path,up,nice(path),'folder')).id}
+ const depth=f=>f.name.split('/').length,isDoc=f=>/\.(md|csv)$/i.test(f.name);
+ for(const f of files.filter(isDoc).sort((a,b)=>depth(a)-depth(b))){const parent=await dir(f.name.split('/').slice(0,-1).join('/')),k=key(f.name),text=await f.async('string');
+  if(/\.md$/i.test(f.name))await space(k,parent,nice(k),'page',{content:clean(marked.parse(text)).replace(/ disabled=""/g,'')});
+  else{const [head=[],...rows]=parseCSV(text),names=[];head.slice(1).forEach(h=>{let x=h.trim()||'Campo';while(x=='title'||names.includes(x))x+=' 2';names.push(x)});
+   const d=await space(k,parent,nice(k),'database',{fields:names.map(name=>({name,type:'text'}))});
+   const recs=rows.map(r=>({space_id:d.id,title:r[0]||'Sem título',data:Object.fromEntries(names.map((x,j)=>[x,r[j+1]??'']))}));
+   if(d.isNew)for(let j=0;j<recs.length;j+=500)fail((await db.from('records').insert(recs.slice(j,j+500))).error)}}
+ for(const f of files.filter(f=>!isDoc(f))){const space_id=await dir(f.name.split('/').slice(0,-1).join('/')),title=f.name.split('/').pop();
+  if(S.files.some(x=>x.space_id==space_id&&x.title==title))continue;const blob=await f.async('blob');
+  if(blob.size>10485760){skipped.push(title);continue}
+  const path=user.id+'/'+crypto.randomUUID(),up=await db.storage.from('files').upload(path,blob);if(up.error){skipped.push(title);continue}
+  fail((await db.from('files').insert({title,path,space_id,role:'file'})).error)}
+ alert(`Importação concluída. Criados: ${fresh}. Já existiam: ${again}.`+(skipped.length?' Não importados: '+skipped.slice(0,15).join(', '):''))}
 function newPassword(){form('Nova senha',[['password','Senha com pelo menos 8 caracteres','password']],{},async o=>{if(!o.password||o.password.length<8){alert('Use pelo menos 8 caracteres.');throw 0}const r=await db.auth.updateUser({password:o.password});fail(r.error);alert('Senha alterada.')})}
 function restoreFile(){const i=document.createElement('input');i.type='file';i.accept='.json,application/json';
  i.onchange=async()=>{let data;try{data=JSON.parse(await i.files[0].text());if(!Array.isArray(data.spaces))throw 0}catch{alert('Este arquivo não é uma cópia do app.');return}
